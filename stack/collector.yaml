@@ -1,0 +1,30 @@
+# OpenTelemetry Collector: takes the spans of every service and turns them into request metrics.
+# Any service that sends spans here shows up as a boss; nothing in this file names a service.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+connectors:
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s]
+    dimensions:
+      - name: peer.service
+    metrics_flush_interval: 2s
+    metrics_expiration: 5m
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [spanmetrics]
+    metrics:
+      receivers: [spanmetrics]
+      exporters: [prometheus]

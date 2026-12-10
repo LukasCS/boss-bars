@@ -1,0 +1,103 @@
+# Boss Bars: four services to fight, and the monitoring that turns their traffic into health bars.
+#   docker compose up -d --build      then open http://127.0.0.1:8007 (the board) and http://127.0.0.1:3007 (Grafana)
+#   docker compose down -v
+name: bossbars
+
+x-boss: &boss
+  build: ./boss
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 160m
+  pids_limit: 60
+  networks: [raid]
+  depends_on: [collector]
+
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+  OTEL_METRICS_EXPORTER: none
+  OTEL_LOGS_EXPORTER: none
+  OTEL_BSP_SCHEDULE_DELAY: "1000"
+
+services:
+  # The raid: raiders -> gate -> forge -> oracle, and gate -> vault.
+  gate:
+    <<: *boss
+    environment: { <<: *telemetry, OTEL_SERVICE_NAME: gate, CALLS: "forge,vault" }
+  forge:
+    <<: *boss
+    environment: { <<: *telemetry, OTEL_SERVICE_NAME: forge, CALLS: "oracle" }
+  vault:
+    <<: *boss
+    environment: { <<: *telemetry, OTEL_SERVICE_NAME: vault }
+  oracle:
+    <<: *boss
+    environment: { <<: *telemetry, OTEL_SERVICE_NAME: oracle }
+  raiders:
+    <<: *boss
+    environment: { <<: *telemetry, OTEL_SERVICE_NAME: raiders, CALLS: "gate", RAIDERS_RATE: "${RAIDERS_RATE:-20}" }
+
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/collector.yaml"]
+    volumes: ["./stack/collector.yaml:/etc/collector.yaml:ro"]
+    mem_limit: 300m
+    networks: [raid]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2h", "--web.enable-lifecycle"]
+    volumes:
+      - ./stack/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./stack/rules.yml:/etc/prometheus/rules.yml:ro
+    mem_limit: 400m
+    networks: [raid]
+    depends_on: [collector, alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes: ["./stack/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    mem_limit: 120m
+    networks: [raid]
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/boss-bars.json
+    volumes:
+      - ./stack/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./stack/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3007}:3000"]
+    mem_limit: 500m
+    networks: [raid, outside]
+    depends_on: [prometheus]
+
+  board:
+    build: ./board
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 120m
+    environment:
+      PROMETHEUS: http://prometheus:9090
+      BOSSES: gate,forge,vault,oracle
+      GRAFANA_URL: http://127.0.0.1:${GRAFANA_PORT:-3007}/
+    ports: ["127.0.0.1:${BOARD_PORT:-8007}:8080"]
+    networks: [raid, outside]
+    depends_on: [prometheus]
+
+networks:
+  # The services and the monitoring talk here; nothing on it can reach the internet.
+  raid:
+    internal: true
+  # Only the two published pages are also on this one, so that their ports can be opened to the laptop.
+  outside: {}

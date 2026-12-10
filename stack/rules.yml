@@ -1,0 +1,50 @@
+# A boss's numbers are what its callers measured (client spans, counted by the name of the boss they called).
+# That way a boss that is down still has numbers: its callers saw the refused connections.
+groups:
+  - name: boss
+    interval: 2s
+    rules:
+      - record: boss:calls:rate
+        expr: sum by (peer_service) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_CLIENT", peer_service!=""}[20s]))
+
+      # Good = answered without an error within 250 ms.
+      - record: boss:good:rate
+        expr: sum by (peer_service) (rate(traces_span_metrics_duration_milliseconds_bucket{span_kind="SPAN_KIND_CLIENT", peer_service!="", status_code!="STATUS_CODE_ERROR", le="250.0"}[20s]))
+
+      # Health points: the share of the last 20 seconds' calls that were good, 0 to 100. No calls, no value.
+      - record: boss:hp
+        expr: 100 * clamp_max((boss:good:rate or boss:calls:rate * 0) / (boss:calls:rate > 0), 1)
+
+      - record: boss:errors:ratio
+        expr: (sum by (peer_service) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_CLIENT", peer_service!="", status_code="STATUS_CODE_ERROR"}[20s])) or boss:calls:rate * 0) / (boss:calls:rate > 0)
+
+      - record: boss:p95:ms
+        expr: histogram_quantile(0.95, sum by (peer_service, le) (rate(traces_span_metrics_duration_milliseconds_bucket{span_kind="SPAN_KIND_CLIENT", peer_service!=""}[20s])))
+
+      # Who calls whom, for the "who is really hurt" question.
+      - record: boss:edge:rate
+        expr: sum by (service_name, peer_service) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_CLIENT", peer_service!=""}[20s]))
+
+  - name: boss-alerts
+    interval: 2s
+    rules:
+      - alert: BossHurt
+        expr: boss:hp < 90 and boss:hp >= 50
+        for: 6s
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.peer_service }} is hurt: {{ $value | printf \"%.0f\" }} of 100 health"
+
+      - alert: BossDying
+        expr: boss:hp < 50
+        for: 6s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.peer_service }} is dying: {{ $value | printf \"%.0f\" }} of 100 health"
+
+      - alert: BossSilent
+        expr: boss:calls:rate == 0
+        for: 15s
+        labels: { severity: warning }
+        annotations:
+          summary: "nobody has called {{ $labels.peer_service }} for 15 seconds"

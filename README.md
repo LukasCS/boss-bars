@@ -81,7 +81,7 @@ The delay has four parts: the services send spans every second, the collector co
 
 ## How it was checked
 
-- `node --test board/test/`: 9 tests of the verdict logic and the board's refusals.
+- `node --test "board/test/*.test.mjs"`: 9 tests of the verdict logic and the board's refusals.
 - `python tools/see_it_run.py`: 31 checks. It starts the stack as its own Compose project,
   opens the board in headless Chrome, hits vault with the keyboard, waits for the bar, the
   verdicts, the alert and the log, waits for the healing, knocks oracle down and checks the

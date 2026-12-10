@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: 24
       - name: Tests of the verdict logic and the board's refusals
-        run: node --test board/test/
+        run: node --test "board/test/*.test.mjs"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
